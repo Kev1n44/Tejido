@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Simulador de Tejido — Vertical / Horizontal / Diagonal</title>
+  <style>
+    :root{
+      --bg:#0f1724; --panel:#0b1220; --accent:#38bdf8; --muted:#94a3b8; --card:#0b1220;
+      --cell:20px;
+    }
+    html,body{height:100%;margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,'Helvetica Neue',Arial;color:#e6eef8;background:linear-gradient(180deg,#071021 0%, #071427 100%);}
+    .app{display:grid;grid-template-columns:360px 1fr;gap:18px;padding:18px;height:100vh;box-sizing:border-box}
+    .panel{background:var(--panel);padding:16px;border-radius:12px;color:var(--muted);box-shadow:0 6px 20px rgba(2,6,23,.6);}
+    h1{color:#e6eef8;margin:0 0 8px;font-size:18px}
+    label{display:block;margin:10px 0 6px;font-size:13px;color:var(--muted)}
+    input[type=number],select,input[type=color]{width:100%;padding:8px;border-radius:6px;border:1px solid rgba(255,255,255,.04);background:#071826;color:#e6eef8}
+    button{display:inline-block;padding:8px 10px;border-radius:8px;border:0;background:var(--accent);color:#032;cursor:pointer;margin:6px 6px 6px 0}
+    .controls-row{display:flex;gap:8px}
+    .small{font-size:12px}
+    .canvas-wrap{display:flex;align-items:center;justify-content:center}
+    #gridCanvas{background:linear-gradient(180deg,#071427 0%, #0b1624 100%);border-radius:10px;box-shadow:0 14px 40px rgba(2,6,23,.6)}
+    .info{margin-top:12px;font-size:13px;color:var(--muted)}
+    .list{max-height:200px;overflow:auto;margin-top:8px}
+    .thread-item{display:flex;align-items:center;justify-content:space-between;padding:6px;border-radius:8px;background:rgba(255,255,255,.02);margin-bottom:6px}
+    .thread-item .meta{display:flex;gap:8px;align-items:center}
+    .chip{padding:4px 8px;border-radius:999px;background:rgba(255,255,255,.03);font-size:12px}
+    .muted{color:var(--muted)}
+    footer{position:fixed;left:18px;bottom:18px;color:var(--muted);font-size:12px}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="panel">
+      <h1>La red de nuestro objetivo</h1>
+      <div class="info">Crea hilos verticales, horizontales y diagonales. Elige color, cantidad y gestión de capas. Haz clic en la cuadricula para colocar o seleccionar hilos.</div>
+
+      <label> Tamaño del lienzo (N x N) </label>
+      <input id="sizeInput" type="number" min="6" max="80" value="20">
+
+      <label>Modo de hilo</label>
+      <div class="controls-row">
+        <select id="dirSelect">
+          <option value="vertical">Vertical</option>
+          <option value="horizontal">Horizontal</option>
+          <option value="diag-se">Diagonal ↘</option>
+          <option value="diag-sw">Diagonal ↙</option>
+        </select>
+        <input id="countInput" type="number" min="1" max="50" value="1" title="Cantidad de hilos a crear en líneas contiguas">
+      </div>
+
+      <label>Color del hilo</label>
+      <input id="colorInput" type="color" value="#F59E0B">
+
+      <label>Colocar por (clic en la línea/índice)</label>
+      <div class="controls-row">
+        <select id="placeMode">
+          <option value="full">Crear hilo que atraviesa toda la línea</option>
+          <option value="manual">Crear hilo por arrastre (inicio -> fin)</option>
+        </select>
+        <select id="layerDefault">
+          <option value="above">Encima (por defecto)</option>
+          <option value="below">Debajo (por defecto)</option>
+        </select>
+      </div>
+
+      <label>Operaciones</label>
+      <div class="controls-row">
+        <button id="addAuto">Auto colocar (según cantidad)</button>
+        <button id="clearBtn">Limpiar lienzo</button>
+      </div>
+
+      <label>Hilos existentes</label>
+      <div class="list" id="threadsList"></div>
+
+      <div style="margin-top:8px">
+        <button id="exportBtn">Exportar imagen PNG</button>
+        <button id="exportJSON">Exportar/Importar JSON</button>
+      </div>
+
+      <div class="info small" style="margin-top:10px">
+        Cómo usar (resumen):<br>
+        - Selecciona dirección y color.<br>
+        - Elige 'full' y haz clic en un índice (p. ej. columna o fila) para crear el hilo en esa línea. O elige 'manual' y arrastra para crear un hilo sobre celdas.<br>
+        - Haz clic en una intersección (nudo) para alternar quién pasa por encima (swap local).<br>
+        - Selecciona un hilo en la lista para borrarlo o cambiar su capa general.
+      </div>
+    </aside>
+
+    <main class="canvas-wrap panel" style="padding:12px;">
+      <canvas id="gridCanvas" width="800" height="800"></canvas>
+    </main>
+  </div>
+
+ 
+
+  <script>
+  // Simulador completo: grid-based, threads as lines across cells. 
+  (()=>{
+    const canvas = document.getElementById('gridCanvas');
+    const ctx = canvas.getContext('2d');
+    const sizeInput = document.getElementById('sizeInput');
+    const dirSelect = document.getElementById('dirSelect');
+    const colorInput = document.getElementById('colorInput');
+    const countInput = document.getElementById('countInput');
+    const placeMode = document.getElementById('placeMode');
+    const layerDefault = document.getElementById('layerDefault');
+    const addAuto = document.getElementById('addAuto');
+    const clearBtn = document.getElementById('clearBtn');
+    const threadsList = document.getElementById('threadsList');
+    const exportBtn = document.getElementById('exportBtn');
+    const exportJSON = document.getElementById('exportJSON');
+
+    let N = parseInt(sizeInput.value,10);
+    let cell = 28; // px
+    let padding = 18;
+
+    // state
+    let threads = []; // {id,direction,index,color,layer,segments: [{r,c}], localOrder: {key: threadIdAboveOrBelow}}
+    let interOrder = {}; // key: "r|c" -> array of threadIds ordered from bottom->top (lowest index first)
+    let selectedThread = null;
+    let dragState = null; // {start:{r,c}, dir, tempSegments}
+    let autoId = 1;
+
+    function resizeCanvas(){
+      const available = Math.min(window.innerWidth - 420, window.innerHeight - 80);
+      const px = Math.max(300, available);
+      canvas.width = px; canvas.height = px;
+      draw();
+    }
+    window.addEventListener('resize', resizeCanvas);
+
+    function gridToPixel(r,c){
+      const w = canvas.width - padding*2;
+      const h = canvas.height - padding*2;
+      const cellW = w / N; // use float for precise drawing
+      return {x: Math.round(padding + c*cellW + cellW/2), y: Math.round(padding + r*cellW + cellW/2), cellW};
+    }
+
+    function drawGrid(){
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+      // background
+      ctx.fillStyle = '#04121b';
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+
+      // grid lines
+      const w = canvas.width - padding*2;
+      const cellW = w / N;
+      ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+      ctx.lineWidth = 1;
+      for(let i=0;i<=N;i++){
+        const x = padding + i*cellW;
+        ctx.beginPath(); ctx.moveTo(x,padding); ctx.lineTo(x,canvas.height-padding); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(padding, padding + i*cellW); ctx.lineTo(canvas.width-padding, padding + i*cellW); ctx.stroke();
+      }
+    }
+
+    function drawThreads(){
+      // draw by sorting global layers but per-intersection order will be used for crossing
+      // We'll draw layers in order: bottom-most threads first
+      const sorted = threads.slice().sort((a,b)=>a.layer - b.layer || a.id - b.id);
+      // For each thread draw its segments as a wide stroke across centers of cells
+      for(const t of sorted){
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = Math.max(6, (canvas.width-padding*2)/N * 0.55);
+        ctx.strokeStyle = t.color;
+        ctx.beginPath();
+        // create path through centers of segments
+        const pts = t.segs.map(sc=>gridToPixel(sc.r, sc.c));
+        for(let i=0;i<pts.length;i++){
+          if(i===0) ctx.moveTo(pts[i].x, pts[i].y);
+          else ctx.lineTo(pts[i].x, pts[i].y);
+        }
+        ctx.stroke();
+      }
+
+      // Now fix crossings where local interOrder defines different stacking
+      // We'll iterate over each intersection cell that has >1 thread and redraw the top thread segments on top
+      for(const key in interOrder){
+        const arr = interOrder[key];
+        if(!arr || arr.length<=1) continue;
+        const [r,c] = key.split('|').map(Number);
+        // draw in order from bottom to top: redraw each thread segment at that cell with an overlay clipping so that top ones appear above
+        // We'll simply redraw each thread segment at that cell in order so higher ones cover lower.
+        for(const tid of arr){
+          const t = threads.find(x=>x.id===tid);
+          if(!t) continue;
+          // find if thread passes this cell
+          if(!t.segs.some(s=>s.r===r && s.c===c)) continue;
+          ctx.lineWidth = Math.max(6, (canvas.width-padding*2)/N * 0.58);
+          ctx.strokeStyle = t.color;
+          const center = gridToPixel(r,c);
+          // small segment: draw a circular blob to make it appear over
+          ctx.beginPath(); ctx.arc(center.x, center.y, ctx.lineWidth/2, 0, Math.PI*2); ctx.fillStyle = t.color; ctx.fill();
+        }
+      }
+
+      // highlight selected
+      if(selectedThread){
+        ctx.lineWidth = 3;
+        ctx.setLineDash([4,6]);
+        ctx.strokeStyle = '#ffffff66';
+        ctx.beginPath();
+        const pts = selectedThread.segs.map(sc=>gridToPixel(sc.r, sc.c));
+        for(let i=0;i<pts.length;i++){
+          if(i===0) ctx.moveTo(pts[i].x, pts[i].y); else ctx.lineTo(pts[i].x, pts[i].y);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+
+    function draw(){
+      drawGrid();
+      drawThreads();
+    }
+
+    function initInterOrder(){ interOrder = {}; for(const t of threads){ for(const s of t.segs){ const k = s.r+ '|' + s.c; if(!interOrder[k]) interOrder[k]=[]; if(!interOrder[k].includes(t.id)) interOrder[k].push(t.id); } } // ensure order by global layer
+      for(const k in interOrder){ interOrder[k].sort((a,b)=>{ const A = threads.find(x=>x.id===a); const B = threads.find(x=>x.id===b); return (A?.layer||0) - (B?.layer||0); }); }
+    }
+
+    function createThread(direction,index,color,layer,segs){
+      const t = {id: autoId++, direction, index, color, layer: layer||0, segs: segs||[], created:Date.now()};
+      threads.push(t);
+      initInterOrder();
+      updateList();
+      draw();
+      return t;
+    }
+
+    function buildSegmentsForFull(direction, index){
+      const segs = [];
+      if(direction==='vertical'){
+        for(let r=0;r<N;r++) segs.push({r, c: index});
+      } else if(direction==='horizontal'){
+        for(let c=0;c<N;c++) segs.push({r: index, c});
+      } else if(direction==='diag-se'){
+        // diag with r-c = indexOffset, but index chooses starting column on top row or left
+        // We'll interpret index as offset from leftmost starting column: 0..N-1 -> start at (0,index)
+        let r=0, c=index; while(r<N && c<N){ segs.push({r,c}); r++; c++; }
+      } else if(direction==='diag-sw'){
+        // start at top col index, go down-left
+        let r=0, c=index; while(r<N && c>=0){ segs.push({r,c}); r++; c--; }
+      }
+      return segs;
+    }
+
+    function addAutoPlace(){
+      const dir = dirSelect.value; const cnt = Math.max(1,parseInt(countInput.value,10)||1);
+      let layer = layerDefault.value==='above'? 10 : -10;
+      // choose free indices across available range
+      const usedIdx = new Set(threads.filter(t=>t.direction===dir).map(t=>t.index));
+      const indices = [];
+      for(let i=0;i<N && indices.length<cnt;i++) if(!usedIdx.has(i)) indices.push(i);
+      if(indices.length<cnt){ // fill duplicates if necessary
+        for(let i=0;indices.length<cnt && i<N;i++) indices.push(i);
+      }
+      for(const idx of indices){ const segs = buildSegmentsForFull(dir, idx); createThread(dir, idx, colorInput.value, layer, segs); layer += (layer>0?1:-1); }
+    }
+
+    // UI list
+    function updateList(){
+      threadsList.innerHTML='';
+      for(const t of threads.slice().sort((a,b)=>b.created - a.created)){
+        const div = document.createElement('div'); div.className='thread-item';
+        const meta = document.createElement('div'); meta.className='meta';
+        const dot = document.createElement('div'); dot.style.width='18px'; dot.style.height='18px'; dot.style.borderRadius='10px'; dot.style.background=t.color; dot.style.border='1px solid rgba(0,0,0,0.4)';
+        meta.appendChild(dot);
+        const txt = document.createElement('div'); txt.innerHTML = `<div style="font-size:13px;color:#e6eef8">${t.direction} #${t.index}</div><div class="muted small">layer ${t.layer}</div>`;
+        meta.appendChild(txt);
+        div.appendChild(meta);
+        const actions = document.createElement('div');
+        const selectBtn = document.createElement('button'); selectBtn.textContent='Seleccionar'; selectBtn.onclick=()=>{ selectedThread = t; draw(); };
+        const delBtn = document.createElement('button'); delBtn.textContent='Borrar'; delBtn.onclick=()=>{ threads = threads.filter(x=>x.id!==t.id); initInterOrder(); if(selectedThread?.id===t.id) selectedThread=null; updateList(); draw(); };
+        const flipBtn = document.createElement('button'); flipBtn.textContent='Invertir capa'; flipBtn.onclick=()=>{ t.layer = -t.layer; initInterOrder(); updateList(); draw(); };
+        actions.appendChild(selectBtn); actions.appendChild(flipBtn); actions.appendChild(delBtn);
+        div.appendChild(actions);
+        threadsList.appendChild(div);
+      }
+    }
+
+    // interaction helpers
+    function pixelToCell(x,y){
+      const w = canvas.width - padding*2; const cellW = w / N;
+      const cx = Math.floor((x - padding) / cellW);
+      const cy = Math.floor((y - padding) / cellW);
+      return {r: clamp(cy,0,N-1), c: clamp(cx,0,N-1)};
+    }
+    function clamp(v,a,b){return Math.max(a, Math.min(b, v));}
+
+    canvas.addEventListener('mousedown', (ev)=>{
+      const rect = canvas.getBoundingClientRect(); const x = ev.clientX - rect.left, y = ev.clientY - rect.top;
+      const cell = pixelToCell(x,y);
+      if(placeMode.value==='full'){
+        // interpret click as: choose index by dir
+        const dir = dirSelect.value; let idx;
+        if(dir==='vertical') idx = cell.c; else if(dir==='horizontal') idx = cell.r; else if(dir==='diag-se') idx = cell.c; else idx = cell.c;
+        const cnt = Math.max(1,parseInt(countInput.value,10)||1);
+        let layer = (layerDefault.value==='above'? 10 : -10);
+        for(let i=0;i<cnt;i++){
+          const targetIdx = idx + i;
+          if(targetIdx<0 || targetIdx>=N) break;
+          const segs = buildSegmentsForFull(dir, targetIdx);
+          createThread(dir, targetIdx, colorInput.value, layer, segs);
+          layer += (layer>0?1:-1);
+        }
+      } else {
+        // manual: start drag
+        dragState = {start:cell, direction: dirSelect.value, color: colorInput.value, layer: (layerDefault.value==='above'?10:-10)};
+      }
+      draw();
+    });
+
+    window.addEventListener('mousemove', (ev)=>{
+      if(!dragState) return;
+      const rect = canvas.getBoundingClientRect(); const x = ev.clientX - rect.left, y = ev.clientY - rect.top;
+      const cell = pixelToCell(x,y);
+      // build straight segments between start and current
+      const segs = rasterLine(dragState.start.r, dragState.start.c, cell.r, cell.c);
+      dragState.temp = segs;
+      draw();
+      // draw temp overlay
+      ctx.lineWidth = Math.max(6, (canvas.width-padding*2)/N * 0.55);
+      ctx.strokeStyle = dragState.color + '88';
+      ctx.beginPath();
+      for(let i=0;i<segs.length;i++){ const p = gridToPixel(segs[i].r, segs[i].c); if(i===0) ctx.moveTo(p.x,p.y); else ctx.lineTo(p.x,p.y); }
+      ctx.stroke();
+    });
+
+    window.addEventListener('mouseup', (ev)=>{
+      if(!dragState) return;
+      if(dragState.temp && dragState.temp.length>0){ createThread(dragState.direction, -1, dragState.color, dragState.layer, dragState.temp); }
+      dragState = null; draw();
+    });
+
+    canvas.addEventListener('click', (ev)=>{
+      // handle clicking intersection to toggle local order
+      const rect = canvas.getBoundingClientRect(); const x = ev.clientX - rect.left, y = ev.clientY - rect.top;
+      const cell = pixelToCell(x,y);
+      const key = cell.r + '|' + cell.c;
+      const present = (interOrder[key]||[]).slice();
+      if(present.length>=2){
+        // cycle order: move first to last
+        present.push(present.shift());
+        interOrder[key] = present;
+        draw();
+      } else {
+        // select thread under click if any
+        const clicked = threads.find(t=>t.segs.some(s=>s.r===cell.r && s.c===cell.c));
+        if(clicked){ selectedThread = clicked; updateList(); draw(); }
+      }
+    });
+
+    // keyboard
+    window.addEventListener('keydown',(ev)=>{
+      if(ev.key==='Delete' && selectedThread){ threads = threads.filter(x=>x.id!==selectedThread.id); selectedThread=null; initInterOrder(); updateList(); draw(); }
+      if(ev.key==='Escape') dragState=null;
+    });
+
+    // helpers
+    function rasterLine(r0,c0,r1,c1){
+      // Bresenham integer line algorithm variant over grid
+      const pts = [];
+      const dx = Math.abs(c1 - c0), sx = c0 < c1 ? 1 : -1;
+      const dy = -Math.abs(r1 - r0), sy = r0 < r1 ? 1 : -1;
+      let err = dx + dy; let x=c0, y=r0;
+      while(true){ pts.push({r:y,c:x}); if(x===c1 && y===r1) break; const e2 = 2*err; if(e2>=dy){ err += dy; x += sx; } if(e2<=dx){ err += dx; y += sy; } }
+      return pts;
+    }
+
+    addAuto.addEventListener('click', ()=>{ addAutoPlace(); });
+    clearBtn.addEventListener('click', ()=>{ threads=[]; interOrder={}; selectedThread=null; updateList(); draw(); });
+
+    sizeInput.addEventListener('change', ()=>{ N = clamp(parseInt(sizeInput.value,10)||20,6,80); draw(); });
+
+    exportBtn.addEventListener('click', ()=>{
+      const url = canvas.toDataURL('image/png'); const a = document.createElement('a'); a.href=url; a.download='tejido.png'; a.click();
+    });
+
+    exportJSON.addEventListener('click', ()=>{
+      const payload = JSON.stringify({N, threads, interOrder});
+      const text = prompt('Copia el JSON (para guardar) o pega uno para restaurar', payload);
+      if(!text) return;
+      try{ const parsed = JSON.parse(text); if(parsed.N) N = parsed.N; threads = parsed.threads || []; interOrder = parsed.interOrder || {}; initInterOrder(); updateList(); sizeInput.value=N; draw(); }catch(e){ alert('JSON inválido'); }
+    });
+
+    // init
+    resizeCanvas();
+    draw();
+  })();
+  </script>
+</body>
+</html>
+
